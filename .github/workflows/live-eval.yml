@@ -4,11 +4,18 @@ name: live-eval
 on:
   workflow_dispatch:
     inputs:
+      model:
+        description: Model under test
+        default: "claude-opus-5-5"
       reps:
         description: Reps per case
         default: "3"
       judge:
         description: Also run the LLM judge (advisory)
+        type: boolean
+        default: false
+      bootstrap:
+        description: Run with no baseline (only when creating a model's first baseline)
         type: boolean
         default: false
 
@@ -24,14 +31,32 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
+
+      # Fail closed: a missing baseline silently downgrades the run to hard-rule
+      # checks only, so require it unless the caller is explicitly bootstrapping.
+      - name: Resolve baseline
+        id: baseline
+        run: |
+          BASELINE="evals/baselines/triage.v1.${{ inputs.model }}.json"
+          if [ -f "$BASELINE" ]; then
+            echo "path=$BASELINE" >> "$GITHUB_OUTPUT"
+            echo "Comparing against $BASELINE" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${{ inputs.bootstrap }}" = "true" ]; then
+            echo "path=" >> "$GITHUB_OUTPUT"
+            echo "No baseline at \`$BASELINE\`; bootstrapping, hard rules only." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::No baseline at $BASELINE. Commit one, or re-run with bootstrap=true to create the first one."
+            exit 1
+          fi
+
       - name: Live eval
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
-          BASELINE=evals/baselines/triage.v1.claude-opus-5-5.json
-          npm run eval -- --client live --reps ${{ inputs.reps }} --yes \
+          npm run eval -- --client live --model "${{ inputs.model }}" --reps ${{ inputs.reps }} --yes \
             ${{ inputs.judge && '--judge' || '' }} \
-            $( [ -f "$BASELINE" ] && echo "--baseline $BASELINE" )
+            ${{ steps.baseline.outputs.path && format('--baseline {0}', steps.baseline.outputs.path) || '' }}
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
